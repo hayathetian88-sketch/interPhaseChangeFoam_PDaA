@@ -1,3 +1,3 @@
 interPhaseChangeFoam.C
 
-EXE = $(FOAM_USER_APPBIN)/interPhaseChangeFoam_PDaA_1118a
+EXE = $(FOAM_USER_APPBIN)/interPhaseChangeFoam_PDA_1207

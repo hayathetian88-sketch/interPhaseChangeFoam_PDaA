@@ -93,14 +93,6 @@
             pslipf = phiHbyVs + Dslipf*gradpFlux;
 
             Vs = HbyVs + DVs*fvc::reconstruct(gradpFlux);
-            {
-                const dimensionedScalar VsMax("VsMax", dimVelocity, mixture->kw().value());
-                Vs *= min
-                (
-                    VsMax/(mag(Vs) + dimensionedScalar("vSmall", dimVelocity, VSMALL)),
-                    dimensionedScalar("one", dimless, 1.0)
-                );
-            }
             Vs.correctBoundaryConditions();
 
             pslipdiv = fvc::div(pslipf);

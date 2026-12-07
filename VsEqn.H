@@ -1,220 +1,79 @@
 {
-    limitedAlpha1 = min(max(alpha1, scalar(0.1)), scalar(1));
+    const dimensionedScalar& nu = mixture->nuw();
 
-    tmp<volScalarField> tRb = mixture->rRb(limitedAlpha1);
-    rRb = tRb();
-    Info<< "rRb magnitude min: " 
-        << min(rRb).value() << " , max: "
-        << max(rRb).value() << nl << endl;
-
-    const dimensionedScalar& nu = mixture->nuw(); 
-    const dimensionedScalar& kd = mixture->kd();
-    const dimensionedScalar& kw = mixture->kw();
-    const dimensionedScalar vSmall("vSmall", dimVelocity, VSMALL);
-
-    // 3. 圧力駆動力の係数 cGradp = 2 * kd / rho1
-    const dimensionedScalar cGradp("cGradp", kd.value() * 2.0 / rho1);
-
-    // セル中心の圧力勾配（ガウス積分）。内側反復中は p_rgh を固定
-    volVectorField gradp("gradp", fvc::grad(p_rgh));
-
-    // 液相速度 ~ 混合速度 (u_l = U - Y2*Vs で Y2 << 1 の分散気泡近似と整合)
-    volTensorField gradVl("gradVl", fvc::grad(U));
-
-    // 有限気泡径の補正: 気泡は自身の直径より細かい速度勾配を感じない
-    //   |grad U_eff| <= |U|/(2 Rb)  ->  fSize = min(|U| rRb/2 / |grad U|, 1)
-    //   小さな気泡・緩やかな勾配では fSize = 1 で元のモデルと同一
-    fSize = min
+    // パラメータ（kw とは分ける。PIMPLE 辞書から読む）
+    const dimensionedScalar CAM
     (
-        mag(U)*rRb/2.0
-       /(mag(gradVl) + dimensionedScalar(dimless/dimTime, SMALL)),
-        scalar(1)
+        "CAM", dimless, pimple.dict().getOrDefault<scalar>("CAM", 0.5)
+    );
+    const dimensionedScalar dMaxVs
+    (
+        "dMaxVs", dimLength, pimple.dict().getOrDefault<scalar>("dMaxVs", 1e-3)
+    );
+    const dimensionedScalar sigmaVs
+    (
+        "sigmaVs", dimForce/dimLength, pimple.dict().getOrDefault<scalar>("sigmaVs", 0.072)
     );
 
-    // fvSolution の PIMPLE 辞書で ON/OFF（既定 ON）
-    if (!pimple.dict().getOrDefault<bool>("finiteBubbleSize", true))
+    // 気泡半径の逆数（ほかで更新していなければ必要）
+    limitedAlpha1 = min(max(alpha1, scalar(1e-5)), scalar(1));
+    rRb = mixture->rRb(limitedAlpha1)();
+    const volScalarField rRbEff("rRbEff", max(rRb, 2.0/dMaxVs));   // R <= dMaxVs/2
+
+    // 圧力勾配（fvSchemes で grad(p_rgh_Vs) か default が必要）
+    const volVectorField gradP(fvc::grad(p_rgh, "grad(p_rgh_Vs)"));
+
+    // ---- We と変形による抗力の倍率 F = G(chi)（Moore 1965）、直前の Vs から ----
+    We = rho1*magSqr(Vs)*(2.0/rRbEff)/sigmaVs;
+
+    Fdrag = dimensionedScalar(dimless, 1.0);
+    forAll(Fdrag, celli)
     {
-        fSize = dimensionedScalar(dimless, 1.0);
+        const scalar c = Foam::min(1.0 + 9.0/64.0*We[celli], 2.0);
+        if (c > 1.0 + 1e-4)
+        {
+            const scalar s = Foam::sqrt(c*c - 1.0);
+            const scalar a = Foam::acos(1.0/c);
+            Fdrag[celli] =
+                (1.0/3.0)*Foam::cbrt(pow4(c))*pow3(s)*(s - (2.0 - c*c)*a)/sqr(c*c*a - s);
+        }
     }
 
-    // --- 内側反復の設定（fvSolution の PIMPLE 辞書） ---
-    //   nVsCorr   : VsEqn の内側反復の最大回数（既定 1 = 従来どおり）
-    //   VsCorrTol : 収束判定  max|Vs - Vs_prev| / max|Vs| < VsCorrTol で打ち切り（既定 0 = 毎回 nVsCorr 回）
-    const label nVsCorr = max(pimple.dict().getOrDefault<label>("nVsCorr", 1), label(1));
-    const scalar VsCorrTol = pimple.dict().getOrDefault<scalar>("VsCorrTol", 0.0);
+    // ---- 1/τ_AM = 9 ν rRb² F / C_AM（Levich 48/Re × Moore G）----
+    const volScalarField rTauAM("rTauAM", Fdrag*9.0*nu*sqr(rRbEff)/CAM);
 
-    // 内側反復で更新する量（陽に Vs を含むもの）
-    volScalarField Re_b("Re_b", (2.0/rRb)*mag(Vs)/nu);
-    volScalarField nDrag
+    // 圧力勾配を入れずに行列を組む（HbyVs に圧力が混ざらないように）
+    fvVectorMatrix VsEqn
     (
-        IOobject("nDrag", runTime.timeName(), mesh),
-        mesh,
-        dimensionedScalar(dimless, Zero)
+        fvm::div(phi, Vs)
+      + fvm::SuSp(-fvc::div(phi), Vs)     // 非保存形 (U·∇)Vs にする
+      + fvm::Sp(rTauAM, Vs)
     );
 
-    // 4. 気相速度フラックス phiv（pEqn で更新された phiVs を使用し、内側反復中は固定）
-    surfaceScalarField phiv("phiv", phi + fvc::interpolate((rho1/rho)*limitedAlpha1)*phiVs);
-    forAll(phiv.boundaryField(), patchi)
+    VsEqn.relax();
+    solve(VsEqn == -gradP/(rho1*CAM));
+
+    Vt = -gradP/(rho1*CAM);
+
+    // ---- pEqn に渡す分解 Vs = HbyVs - DVs*grad(p_rgh) ----
     {
-        if (isA<wallFvPatch>(mesh.boundary()[patchi]))
-        {
-            phiv.boundaryFieldRef()[patchi] = 0.0;
-        }
-    }
+        const volScalarField rAVs("rAVs", 1.0/VsEqn.A());
+        HbyVs = rAVs*VsEqn.H();
+        HbyVs.correctBoundaryConditions();
+        DVs  = rAVs/(rho1*CAM);
+        DVsf = fvc::interpolate(DVs);
 
-    tmp<fvVectorMatrix> tVsEqn;
-
-    for (label VsCorr = 0; VsCorr < nVsCorr; ++VsCorr)
-    {
-        const volVectorField VsPrev("VsPrev", Vs);
-
-        // 1. レイノルズ数 Re_b と抗力関数 kd_dynamic（最新の Vs で評価）
-        Re_b = (2.0/rRb)*mag(Vs)/nu;
-        const volScalarField Re_eff("Re_eff", max(Re_b, scalar(1e-5)));
-
-        const volScalarField kd_SN
-        (
-            "kd_SN",
-            24.0*(1.0 + 0.15*pow(Re_eff, 0.687))
-        );
-        const volScalarField kd_high("kd_high", 0.44*Re_eff);
-
-        const volScalarField kd_dynamic
-        (
-            "kd_dynamic",
-            max(kd_SN, kd_high)*pow(limitedAlpha1, -0.5)
-        );
-
-        // 2. 緩和時間逆数 time_coeff [1/s]
-        time_coeff = (3.0/8.0)*(kd_dynamic*nu)*(rRb*rRb);
-
-        //    抗力の Newton 線形化用の指数 nDrag = dln(Cd Re)/dln Re
-        //    （Schiller-Naumann 側: 0.15*0.687*Re^0.687/(1+0.15 Re^0.687)、Newton 側(0.44Re): 1）
-        nDrag =
-            pos0(kd_high - kd_SN)
-          + neg(kd_high - kd_SN)
-           *(0.15*0.687*pow(Re_eff, 0.687))/(1.0 + 0.15*pow(Re_eff, 0.687));
-
-        // 5. スリップ速度輸送方程式
-        //    圧力勾配項は行列に含めずに組み立て、Vs = HbyVs - DVs*grad(p_rgh) と分解する。
-        //    圧力駆動分は pEqn でラプラシアンとして陰的に解く
-        //    非定常項なし（準定常）。内側反復が擬似時間反復として働く
-        tVsEqn = tmp<fvVectorMatrix>
-        (
-            new fvVectorMatrix
-            (
-                fvm::div(phiv, Vs)
-              + fvm::SuSp(-fvc::div(phiv), Vs)
-              + fvm::Sp((1.0 + nDrag)*time_coeff, Vs)
-             ==
-              - fSize*(Vs & gradVl)
-              + nDrag*time_coeff*Vs
-            )
-        );
-        fvVectorMatrix& VsEqn = tVsEqn.ref();
-
-        VsEqn.relax();
-        solve(VsEqn == -cGradp*gradp);
-
-        // 収束判定
-        const scalar VsScale = max(gMax(mag(Vs.primitiveField())), SMALL);
-        const scalar VsChange =
-            gMax(mag(Vs.primitiveField() - VsPrev.primitiveField()))/VsScale;
-
-        Info<< "VsCorr " << VsCorr + 1 << "/" << nVsCorr
-            << ": max|dVs|/max|Vs| = " << VsChange << endl;
-
-        if (VsChange < VsCorrTol)
-        {
-            break;
-        }
-    }
-
-    // 内側反復の最終結果の VsEqn から圧力分解用の係数と phiVs を作る（反復の外で1回だけ）
-    {
-        fvVectorMatrix& VsEqn = tVsEqn.ref();
-
-        // 6. 圧力分解用の係数（キャップ前の Vs で H を評価して分解を厳密に保つ）
-        {
-            volScalarField rAVs("rAVs", 1.0/VsEqn.A());
-            HbyVs = rAVs*VsEqn.H();
-            HbyVs.correctBoundaryConditions();
-            DVs = cGradp*rAVs;
-            DVsf = fvc::interpolate(DVs);
-        }
-
-        // 7. 面フラックス phiVs（Rhie-Chow 形式。pEqn 後に新しい p_rgh で更新し直される）
         phiVs = fvc::flux(HbyVs) - DVsf*fvc::snGrad(p_rgh)*mesh.magSf();
-
         forAll(phiVs.boundaryField(), patchi)
         {
-            if (!mesh.boundary()[patchi].coupled())
+            if (!phiVs.boundaryField()[patchi].coupled())
             {
                 phiVs.boundaryFieldRef()[patchi] = 0.0;
             }
         }
     }
 
-    Info<< "time_coeff magnitude min: "
-        << min(time_coeff).value() << " , max: "
-        << max(time_coeff).value() << nl << endl;
-
-    Vt = -cGradp * gradp / (time_coeff + dimensionedScalar("tcSmall", dimless/dimTime, SMALL));
-    Info<< "Vt magnitude min: "
-        << min(mag(Vt)).value() << " , max: "
-        << max(mag(Vt)).value() << nl << endl;
-
-    // --- 診断: Vs を駆動・抑制している各項の大きさ [m/s2] ---
-    {
-        volScalarField fP("fP_gradp", cGradp*mag(gradp));
-        volScalarField fD("fD_drag", time_coeff*mag(Vs));
-        volScalarField fS("fS_strain", fSize*mag(Vs & gradVl));
-        volScalarField fC("fC_divphiv", max(fvc::div(phiv), dimensionedScalar(dimless/dimTime, Zero))*mag(Vs));
-        volScalarField strainRatio("strainRatio", fSize*mag(gradVl)/time_coeff);
-
-        const scalarField magVs(mag(Vs.primitiveField()));
-        const scalar maxVs = gMax(magVs);
-        forAll(magVs, celli)
-        {
-            if (magVs[celli] >= maxVs)
-            {
-                Pout<< "maxVs cell " << celli << " at " << mesh.C()[celli]
-                    << " |Vs|=" << magVs[celli]
-                    << " alpha1=" << alpha1[celli]
-                    << " Rb=" << 1.0/rRb[celli]
-                    << " Re=" << Re_b[celli]
-                    << " time_coeff=" << time_coeff[celli]
-                    << " nDrag=" << nDrag[celli]
-                    << " | gradp=" << fP[celli]
-                    << " drag=" << fD[celli]
-                    << " strain=" << fS[celli]
-                    << " fSize=" << fSize[celli]
-                    << " divphiv=" << fC[celli]
-                    << " strainRatio=" << strainRatio[celli]
-                    << endl;
-                break;
-            }
-        }
-
-        if (runTime.writeTime() && pimple.finalIter())
-        {
-            fP.write();
-            fD.write();
-            fS.write();
-            fC.write();
-            strainRatio.write();
-            nDrag.write();
-        }
-    }
-
-    // 8. セル中心 Vs の上限キャップ（phiVs には適用しない）
-    const dimensionedScalar VsMax("VsMax", dimVelocity, kw.value());
-    Vs *= min(VsMax/(mag(Vs) + vSmall), dimensionedScalar("one", dimless, 1.0));
-    Vs.correctBoundaryConditions();
-
-    Info<< "Vs magnitude min: " 
-        << min(mag(Vs)).value() << " , max: "
-        << max(mag(Vs)).value() << nl << endl;
-
-    Info<< "VvjEqn end" << endl;
+    Info<< "Vs (frozen M1D): max |Vs| = " << max(mag(Vs)).value()
+        << ", Fdrag min/max = " << min(Fdrag).value() << " / " << max(Fdrag).value()
+        << ", max tauAM = " << max(1.0/rTauAM).value() << " s" << endl;
 }

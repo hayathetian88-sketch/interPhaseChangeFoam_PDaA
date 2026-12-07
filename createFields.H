@@ -89,48 +89,7 @@ setRefCell
     pRefValue
 );
 
-Info<< "Creating Wall Distance Field (yn)\n" << endl;
-
-volScalarField yn
-(
-    IOobject
-    (
-        "yn",
-        runTime.timeName(),
-        mesh,
-        IOobject::READ_IF_PRESENT,
-        IOobject::AUTO_WRITE
-    ),
-    mesh,
-    dimensionedScalar("yn", dimLength, 0.0)
-);
-
-if (yn.headerOk())
-{
-    Info<< "Reading wall distance field yn\n" << endl;
-}
-else
-{
-    Info<< "Calculating wall distance field yn\n" << endl;
-    wallDist y(mesh);
-    yn = y.y();
-}
-
-// DEBUG
-volScalarField slipDensityCorr
-(
-    IOobject
-    (
-        "slipDensityCorr",
-        runTime.timeName(),
-        mesh,
-        IOobject::NO_READ,
-        IOobject::AUTO_WRITE
-    ),
-    mesh,
-    dimensionedScalar("slipDensityCorr", dimless/dimTime, 0.0) // 次元は [1/s]
-);
-
+// ---- 相変化の係数（alphaEqn.H, pEqn.H で使用）----
 volScalarField vDotvmcAlphal
 (
     IOobject
@@ -142,7 +101,7 @@ volScalarField vDotvmcAlphal
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("vDotvmcAlphal", dimless/dimTime, 0.0) // 次元は [1/s]
+    dimensionedScalar("vDotvmcAlphal", dimless/dimTime, 0.0)   // [1/s]
 );
 
 volScalarField vDotvAlphal
@@ -156,7 +115,7 @@ volScalarField vDotvAlphal
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("vDotvAlphal", dimless/dimTime, 0.0) // 次元は [1/s]
+    dimensionedScalar("vDotvAlphal", dimless/dimTime, 0.0)     // [1/s]
 );
 
 volScalarField vDotcAlphal
@@ -170,7 +129,7 @@ volScalarField vDotcAlphal
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("vDotcAlphal", dimless/dimTime, 0.0) // 次元は [1/s]
+    dimensionedScalar("vDotcAlphal", dimless/dimTime, 0.0)     // [1/s]
 );
 
 volScalarField vDotcP
@@ -184,7 +143,7 @@ volScalarField vDotcP
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("vDotcP", dimless/dimTime/dimPressure, 0.0) // 次元は [1/(Pa・s)]
+    dimensionedScalar("vDotcP", dimless/dimTime/dimPressure, 0.0)   // [1/(Pa s)]
 );
 
 volScalarField vDotvP
@@ -198,9 +157,11 @@ volScalarField vDotvP
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("vDotvP", dimless/dimTime/dimPressure, 0.0) // 次元は [1/(Pa・s)]
+    dimensionedScalar("vDotvP", dimless/dimTime/dimPressure, 0.0)   // [1/(Pa s)]
 );
 
+// ---- スリップ関連 ----
+// スリップ体積流束の発散（pEqn.H）
 volScalarField pslipdiv
 (
     IOobject
@@ -212,11 +173,10 @@ volScalarField pslipdiv
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("pslipdiv", dimless/dimTime, 0.0) // 次元は [1/s]
+    dimensionedScalar("pslipdiv", dimless/dimTime, 0.0)        // [1/s]
 );
 
-const dimensionSet dimStress(dimMass/dimLength/sqr(dimTime));
-
+// スリップによる運動量項 div(c Vs Vs)（UEqn.H）
 volVectorField taus
 (
     IOobject
@@ -231,8 +191,7 @@ volVectorField taus
     dimensionedVector("taus", dimForce/dimVolume, vector::zero)
 );
 
-const dimensionSet revdimlength(dimless/dimLength);
-
+// 気泡半径の逆数 1/R [1/m]
 volScalarField rRb
 (
     IOobject
@@ -244,25 +203,10 @@ volScalarField rRb
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedScalar("zero", revdimlength, 0.0)
+    dimensionedScalar("rRb", dimless/dimLength, 0.0)
 );
 
-// 有限気泡径による速度勾配の制限係数 fSize = min(|U|/(2R) / |grad U|, 1)
-// （気泡は自身の直径より細かい速度勾配を感じない）
-volScalarField fSize
-(
-    IOobject
-    (
-        "fSize",
-        runTime.timeName(),
-        mesh,
-        IOobject::NO_READ,
-        IOobject::AUTO_WRITE
-    ),
-    mesh,
-    dimensionedScalar("one", dimless, 1.0)
-);
-
+// スリップ速度 Vs = u_v - u_l
 volVectorField Vs
 (
     IOobject
@@ -275,38 +219,9 @@ volVectorField Vs
     ),
     mesh
 );
-Vs.oldTime(); // fvm::ddt(Vs) のために旧時刻データを確保
 
-volVectorField Vv
-(
-    IOobject
-    (
-        "Vv",
-        runTime.timeName(),
-        mesh,
-        IOobject::NO_READ,
-        IOobject::AUTO_WRITE
-    ),
-    mesh,
-    dimensionedVector("zero", dimVelocity, vector::zero)
-);
-
-const dimensionSet revdimtime(dimless/dimTime);
-
-volScalarField time_coeff
-(
-    IOobject
-    (
-        "time_coeff",
-        runTime.timeName(),
-        mesh,
-        IOobject::NO_READ,
-        IOobject::AUTO_WRITE
-    ),
-    mesh,
-    dimensionedScalar("zero", revdimtime, 0.0)
-);
-
+// 圧力による駆動加速度 Vt = -grad(p_rgh)/(rho_l C_AM) [m/s2]
+// （準定常の終端速度は Vt/rTauAM [m/s]）
 volVectorField Vt
 (
     IOobject
@@ -318,7 +233,37 @@ volVectorField Vt
         IOobject::AUTO_WRITE
     ),
     mesh,
-    dimensionedVector("zero", dimVelocity, vector::zero)
+    dimensionedVector("Vt", dimAcceleration, vector::zero)
+);
+
+// 気泡ウェーバー数 We = rho_l |Vs|^2 d / sigma
+volScalarField We
+(
+    IOobject
+    (
+        "We",
+        runTime.timeName(),
+        mesh,
+        IOobject::NO_READ,
+        IOobject::AUTO_WRITE
+    ),
+    mesh,
+    dimensionedScalar("We", dimless, 0.0)
+);
+
+// 変形による抗力の倍率 F = G(chi)（Moore 1965）
+volScalarField Fdrag
+(
+    IOobject
+    (
+        "Fdrag",
+        runTime.timeName(),
+        mesh,
+        IOobject::NO_READ,
+        IOobject::AUTO_WRITE
+    ),
+    mesh,
+    dimensionedScalar("Fdrag", dimless, 1.0)
 );
 
 // ファイル間で共有する limitedAlpha1, HbyVs, DVs, phiVs, pslipf の宣言と初期化
@@ -336,7 +281,7 @@ volScalarField limitedAlpha1
 );
 
 // Vs = HbyVs - DVs*grad(p_rgh) と分解したときの圧力以外の部分 HbyVs と、
-// 圧力勾配係数 DVs = cGradp/A(VsEqn) [m3 s/kg]（pEqn でスリップ流束を陰的に扱うため）
+// 圧力勾配係数 DVs = 1/(rho_l C_AM A(VsEqn)) [m3 s/kg]（pEqn でスリップ流束を陰的に扱うため）
 volVectorField HbyVs
 (
     IOobject
