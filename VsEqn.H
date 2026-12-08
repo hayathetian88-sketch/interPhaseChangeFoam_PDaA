@@ -40,7 +40,7 @@
     }
 
     // ---- 1/τ_AM = 9 ν rRb² F / C_AM（Levich 48/Re × Moore G）----
-    const volScalarField rTauAM("rTauAM", Fdrag*9.0*nu*sqr(rRbEff)/(CAM*pow(limitedAlpha1,1.75)));
+    const volScalarField rTauAM("rTauAM", Fdrag*9.0*nu*sqr(rRbEff)/(CAM*pow(limitedAlpha1,0.75)));
 
     // 圧力勾配を入れずに行列を組む（HbyVs に圧力が混ざらないように）
     fvVectorMatrix VsEqn
