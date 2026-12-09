@@ -24,18 +24,21 @@
     const volVectorField gradP(fvc::grad(p_rgh, "grad(p_rgh_Vs)"));
 
     // ---- We と変形による抗力の倍率 F = G(chi)（Moore 1965）、直前の Vs から ----
-    We = rho1*magSqr(Vs)*(2.0/rRbEff)/sigmaVs;
-
-    Fdrag = dimensionedScalar(dimless, 1.0);
-    forAll(Fdrag, celli)
+    if (pimple.firstIter())
     {
-        const scalar c = Foam::min(1.0 + 9.0/64.0*We[celli], 2.0);
-        if (c > 1.0 + 1e-4)
+        We = rho1*magSqr(Vs)*(2.0/rRbEff)/sigmaVs;
+
+        Fdrag = dimensionedScalar(dimless, 1.0);
+        forAll(Fdrag, celli)
         {
-            const scalar s = Foam::sqrt(c*c - 1.0);
-            const scalar a = Foam::acos(1.0/c);
-            Fdrag[celli] =
-                (1.0/3.0)*Foam::cbrt(pow4(c))*pow3(s)*(s - (2.0 - c*c)*a)/sqr(c*c*a - s);
+            const scalar c = Foam::min(1.0 + 9.0/64.0*We[celli], 2.0);
+            if (c > 1.0 + 1e-4)
+            {
+                const scalar s = Foam::sqrt(c*c - 1.0);
+                const scalar a = Foam::acos(1.0/c);
+                Fdrag[celli] =
+                    (1.0/3.0)*Foam::cbrt(pow4(c))*pow3(s)*(s - (2.0 - c*c)*a)/sqr(c*c*a - s);
+            }
         }
     }
 
