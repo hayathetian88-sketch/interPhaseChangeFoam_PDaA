@@ -82,7 +82,10 @@ int main(int argc, char *argv[])
             interface.correct();
 
             // 更新された alpha1 を用いてスリップ速度輸送方程式 (VvjEqn) を解き、Vs と phiVs を更新
-            #include "VsEqn.H"
+            if (pimple.firstIter())
+            {
+                #include "VsEqn.H"
+            }
 
             #include "UEqn.H"
 
