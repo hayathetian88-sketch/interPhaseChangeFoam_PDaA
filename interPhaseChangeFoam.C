@@ -81,6 +81,8 @@ int main(int argc, char *argv[])
             #include "alphaEqnSubCycle.H"
             interface.correct();
 
+            limitedAlpha1 = min(max(alpha1, scalar(1e-5)), scalar(1));
+
             // 更新された alpha1 を用いてスリップ速度輸送方程式 (VvjEqn) を解き、Vs と phiVs を更新
             if (pimple.firstIter())
             {

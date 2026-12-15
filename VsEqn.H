@@ -26,7 +26,7 @@
     const volVectorField Vs0("Vs0", Vs);
 
     // ---- 気泡半径の逆数（R <= dMaxVs/2）----
-    limitedAlpha1 = min(max(alpha1, scalar(1e-5)), scalar(1));
+    
     rRb = mixture->rRb(limitedAlpha1)();
     const volScalarField rRbEff("rRbEff", max(rRb, 2.0/dMaxVs));
 
